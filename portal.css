@@ -898,3 +898,57 @@ dialog.meeting-reader::backdrop{background:#071a33cf}
  .doc02-appointment-appendix ol{font-size:12px;padding-left:17px}
  .doc02-appointment-warning{font-size:11px!important}
 }
+
+/* TODAY-01: "วันนี้" page */
+.workspace-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.sync-button{border:1px solid var(--bwd-border,#dce5f0);background:#fff;color:var(--bwd-blue,#154175);border-radius:100px;padding:6px 12px;font:inherit;font-size:12px;cursor:pointer;min-height:32px}
+.sync-button:hover{background:#eef4fb}
+.sync-button:focus-visible{outline:var(--bwd-focus,3px solid #efc64a);outline-offset:2px}
+.sync-label{font-size:11px;color:var(--bwd-muted,#576c85)}
+.sync-label.error{color:#95412c}
+.today-hero{margin:0 0 14px}
+.today-date{margin:0;font-size:15px;font-weight:600;color:var(--bwd-navy,#102e56)}
+.today-summary{margin:4px 0 0;font-size:13px;color:var(--bwd-muted,#576c85)}
+.today-metrics{grid-template-columns:repeat(4,minmax(0,1fr))}
+a.today-metric{display:block;text-decoration:none;color:inherit;transition:border-color .15s ease,box-shadow .15s ease}
+a.today-metric:hover{border-color:#b9cbe1;box-shadow:0 4px 14px #1737581a}
+a.today-metric:focus-visible{outline:var(--bwd-focus,3px solid #efc64a);outline-offset:2px}
+.today-metric.danger{background:#fff4f1;border-color:#f3c9bd}
+.today-metric.danger strong{color:#a33a20}
+.today-metric.warn{background:#fffaf0;border-color:#f0dcae}
+.today-metric.warn strong{color:#7a5b10}
+.today-list{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.today-next{margin-top:10px}
+.today-row{display:grid;grid-template-columns:92px minmax(0,1fr) auto;gap:12px;align-items:center;background:#f7f9fc;border:1px solid var(--bwd-border,#dce5f0);border-radius:12px;padding:10px 12px}
+.today-when{font-size:12px;font-weight:600;color:var(--bwd-blue,#154175)}
+.today-what{display:flex;flex-direction:column;min-width:0}
+.today-what strong{font-size:14px;overflow-wrap:anywhere}
+.today-what small{font-size:12px;color:var(--bwd-muted,#576c85)}
+.today-group+.today-group{margin-top:16px}
+.today-group-title{font-size:14px;margin:0 0 10px;color:var(--bwd-navy,#102e56)}
+.today-group-title span{display:inline-block;min-width:22px;text-align:center;border-radius:100px;background:#e9f0fa;font-size:11px;padding:2px 7px;margin-left:4px}
+.today-group-title.danger{color:#a33a20}
+.today-group-title.danger span{background:#ffede8;color:#95412c}
+.today-more{margin:14px 0 0}
+.due-badge{display:inline-block;margin-top:4px;font-size:11px;font-weight:600;border-radius:100px;padding:3px 9px;background:#e9f0fa;color:#315077;white-space:nowrap}
+.due-badge.due-overdue{background:#ffede8;color:#95412c}
+.due-badge.due-today{background:#fff3da;color:#796015}
+.task-meta p .due-badge{display:table}
+@media(max-width:700px){
+  .today-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .today-row{grid-template-columns:minmax(0,1fr) auto}
+  .today-when{grid-column:1/-1}
+  .sync-label{display:none}
+}
+@media print{.workspace-tools,.today-metrics{display:none!important}}
+
+/* APP-01: installed app window (Safari "Add to Dock", Chrome/Edge install) */
+@media (display-mode: standalone){
+  .top,.tabs,.sync-button{-webkit-user-select:none;user-select:none}
+  .tabs .tab{cursor:default}
+}
+@media (display-mode: standalone) and (min-width:901px){
+  .top{position:sticky;top:0;z-index:60}
+  .tabs{position:sticky;top:75px;z-index:40;background:var(--bwd-bg,#f4f7fb);padding-top:10px;margin-top:0}
+  body>.site-footer{display:none}
+}

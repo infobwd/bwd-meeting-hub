@@ -14,7 +14,7 @@ const sections={"1":"ประธานแจ้งให้ทราบ","2":"�
 const state={
   client:null,user:null,member:null,profile:null,meetings:[],access:[],agendas:[],decisions:[],
   minutes:[],tasks:[],links:[],updates:[],evidence:[],profiles:[],documents:[],participations:[],externalReports:[],
-  page:"overview",activeMeeting:null,meetingListScroll:0,taskFilter:"all",meetingFilter:"all",agendaOpen:{},taskDetailsOpen:{},loading:false,loadError:""
+  page:"overview",activeMeeting:null,loadedAt:0,loadedDay:"",nowOverride:null,dataSignature:"",meetingListScroll:0,taskFilter:"all",meetingFilter:"all",agendaOpen:{},taskDetailsOpen:{},loading:false,loadError:""
 };
 const modal=$("modal"), actionForm=$("actionForm");
 let editMode="", editCtx={},authChangeTimer,toastTimer,modalReturnFocus,formSnapshot="",formSubmitting=false,discardPromptActive=false;
@@ -64,6 +64,55 @@ function renderAgendaGroup(m,number,items,first,editable){
 }
 function statusLabel(s){const tone=s==="approved"?"green":s==="blocked"?"red":s==="submitted"?"purple":s==="doing"?"gold":"";return '<span class="status '+tone+'">'+esc(statuses[s]||s)+'</span>';}
 function formatDate(v){if(!v)return "ยังไม่กำหนดวัน";const d=new Date(v+"T12:00:00");return Number.isNaN(d.getTime())?"ยังไม่กำหนดวัน":new Intl.DateTimeFormat("th-TH",{year:"numeric",month:"short",day:"numeric"}).format(d);}
+/* TODAY-01: "วันนี้" uses the device's own calendar day (the school runs on Asia/Bangkok).
+ * Dates in the database are plain dates (no time), so we compare whole days only. */
+const OPEN_TASK_STATUSES=["todo","doing","blocked"];
+function nowDate(){return state.nowOverride?new Date(state.nowOverride):new Date();}
+function localISO(d){return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");}
+function todayISO(){return localISO(nowDate());}
+function dayNumber(iso){const m=/^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso||""));return m?Date.UTC(+m[1],+m[2]-1,+m[3])/86400000:null;}
+function daysFromToday(iso){const a=dayNumber(iso),b=dayNumber(todayISO());return a===null||b===null?null:a-b;}
+function taskDue(t){
+ if(!t?.due_on||!OPEN_TASK_STATUSES.includes(t.status))return null;
+ const days=daysFromToday(t.due_on);
+ if(days===null)return null;
+ return {days,kind:days<0?"overdue":days===0?"today":days<=7?"soon":"later"};
+}
+function dueText(t){
+ const d=taskDue(t);
+ if(!d||d.kind==="later")return "";
+ return d.kind==="overdue"?"เลยกำหนด "+(-d.days)+" วัน":d.kind==="today"?"ครบกำหนดวันนี้":d.days===1?"ครบกำหนดพรุ่งนี้":"อีก "+d.days+" วันครบกำหนด";
+}
+function dueBadge(t){
+ const text=dueText(t);
+ return text?'<span class="due-badge due-'+esc(taskDue(t).kind)+'">'+esc(text)+'</span>':"";
+}
+function dayLabel(iso){
+ const days=daysFromToday(iso);
+ if(days===0)return "วันนี้";
+ if(days===1)return "พรุ่งนี้";
+ const d=new Date(String(iso)+"T12:00:00");
+ return Number.isNaN(d.getTime())?"":new Intl.DateTimeFormat("th-TH",{weekday:"short",day:"numeric",month:"short"}).format(d);
+}
+function todayHeading(){return new Intl.DateTimeFormat("th-TH",{weekday:"long",day:"numeric",month:"long",year:"numeric"}).format(nowDate());}
+const byDueDate=(a,b)=>String(a.due_on||"").localeCompare(String(b.due_on||""));
+const byMeetingDate=(a,b)=>String(a.scheduled_on||"").localeCompare(String(b.scheduled_on||""));
+/* Everything below only reads what RLS already returned for this account. */
+function todayData(){
+ const dated=state.meetings.filter(m=>m.status!=="archived"&&m.scheduled_on&&daysFromToday(m.scheduled_on)!==null);
+ const meetingsToday=dated.filter(m=>daysFromToday(m.scheduled_on)===0).sort(byMeetingDate);
+ const meetingsWeek=dated.filter(m=>{const d=daysFromToday(m.scheduled_on);return d>0&&d<=7;}).sort(byMeetingDate);
+ const nextMeeting=dated.filter(m=>daysFromToday(m.scheduled_on)>7).sort(byMeetingDate)[0]||null;
+ const mine=state.tasks.filter(isOwner);
+ const overdue=mine.filter(t=>taskDue(t)?.kind==="overdue").sort(byDueDate);
+ const dueSoon=mine.filter(t=>["today","soon"].includes(taskDue(t)?.kind)).sort(byDueDate);
+ const dueToday=dueSoon.filter(t=>taskDue(t).kind==="today");
+ const otherOpen=mine.filter(t=>OPEN_TASK_STATUSES.includes(t.status)&&!overdue.includes(t)&&!dueSoon.includes(t));
+ const review=state.tasks.filter(t=>t.status==="submitted"&&canReview(t.id));
+ const followUp=state.tasks.filter(t=>!isOwner(t)&&canReview(t.id)&&taskDue(t)?.kind==="overdue").sort(byDueDate);
+ return {meetingsToday,meetingsWeek,nextMeeting,overdue,dueSoon,dueToday,otherOpen,review,followUp,
+  badge:overdue.length+dueToday.length+review.length};
+}
 function fullName(id){const p=state.profiles.find(p=>p.id===id);return p?.display_name|| (id===state.user?.id?"บัญชีของฉัน":"บัญชีผู้ใช้");}
 function displayMeetingTitle(m){return String(m?.title||"").replace(/\s*\(ร่างรายงาน\)\s*$/u,"");}
 function statusHelp(status){
@@ -151,17 +200,28 @@ function clearPrivateView(){
  for(const key of ["meetings","access","agendas","decisions","minutes","tasks","links","updates","evidence","profiles","documents","participations","externalReports"])
   state[key]=[];
  state.activeMeeting=null;state.agendaOpen={};state.taskDetailsOpen={};
- state.loadError="";state.loading=false;
+ state.loadError="";state.loading=false;state.loadedAt=0;state.loadedDay="";state.dataSignature="";
+ updateAppBadge(0);setSyncLabel("");
 }
 function closeAccountMenu(){
  const menu=$("accountMenu");
  if(menu?.open)menu.open=false;
 }
+const PAGES=["overview","meetings","tasks"];
+const pageHash={overview:"today",meetings:"meetings",tasks:"tasks"};
+function pageFromHash(hash){
+ const key=String(hash||"").replace(/^#/,"");
+ return PAGES.find(p=>pageHash[p]===key)||null;
+}
 function setPage(page){
-  if(!["overview","meetings","tasks"].includes(page))return;
+  if(!PAGES.includes(page))return;
   closeAccountMenu();
   state.page=page;state.activeMeeting=null;statusMessage("");
+  try{history.replaceState(null,"","#"+pageHash[page]);}catch{}
   render();window.scrollTo({top:0,behavior:"auto"});
+}
+function backToMeetings(){
+  closeAccountMenu();state.activeMeeting=null;render();window.scrollTo(0,state.meetingListScroll||0);
 }
 function section(title,inner,action=""){
   return '<section class="panel"><div class="flex-between" style="margin-bottom:13px"><h2>'+esc(title)+'</h2>'+action+'</div>'+inner+'</section>';
@@ -671,9 +731,10 @@ async function rpc(method,args){
  if(error)throw error;
  return data;
 }
-async function reload(){
- state.loading=true;state.loadError="";
- render();
+async function reload({silent=false}={}){
+ if(!silent){state.loading=true;state.loadError="";render();}
+ else setSyncLabel("กำลังโหลดข้อมูลล่าสุด…");
+ let changed=true;
  try{
   const c=state.client;
   const queries=[
@@ -694,21 +755,31 @@ async function reload(){
   const results=await Promise.all(queries);
   const error=results.find(x=>x.error)?.error;
   if(error)throw error;
+  const signature=JSON.stringify(results.map(x=>x.data||[]));
+  changed=!silent||!!state.loadError||signature!==state.dataSignature||state.loadedDay!==todayISO();
+  state.loadError="";syncLabelError=false;
+  state.dataSignature=signature;
+  state.loadedAt=Date.now();state.loadedDay=todayISO();
   [state.meetings,state.access,state.agendas,state.decisions,state.minutes,
    state.tasks,state.links,state.profiles,state.updates,state.evidence,state.documents,
    state.participations,state.externalReports]=results.map(x=>x.data||[]);
   if(state.activeMeeting&&!meeting(state.activeMeeting))state.activeMeeting=null;
   return true;
  }catch(error){
-  state.loadError=friendlyError(error);
+  // A background refresh keeps the data already on screen instead of replacing it with an error page.
+  if(silent){changed=false;setSyncLabel("โหลดข้อมูลล่าสุดไม่ได้ ข้อมูลที่เห็นอาจไม่ใช่ล่าสุด",true);}
+  else state.loadError=friendlyError(error);
   return false;
  }finally{
   state.loading=false;
-  render();
+  if(changed&&silent){const y=window.scrollY;render();window.scrollTo(0,y);}
+  else if(changed)render();
+  else updateAppChrome();
  }
 }
 async function bootstrap(){
  if(!state.client)return;
+ const previousUserId=state.user?.id||null;
  try{
   const {data:{user},error}=await state.client.auth.getUser();
   if(error&&error.message!=="Auth session missing!")throw error;
@@ -729,7 +800,8 @@ async function bootstrap(){
   state.profile=profile||null;
   $("roleLabel").textContent=roles[membership.role]||membership.role;
   setVisible("workspace",true);setVisible("loginSection",false);setVisible("blocked",false);
-  await reload();
+  // Same account re-checked (e.g. token refresh after the Mac wakes): refresh quietly instead of flashing the loader.
+  await reload({silent:!!state.loadedAt&&previousUserId===user.id});
  }catch(err){
   closeTaskHistory();state.user=null;state.member=null;clearPrivateView();
   setVisible("workspace",false);setVisible("blocked",false);setVisible("loginSection",true);
@@ -875,13 +947,13 @@ function taskCard(t,full=true){
  if(!full)return '<article class="card task-card task-card-overview">'+
    '<div class="task-card-head"><h3>'+esc(t.title)+'</h3>'+statusLabel(t.status)+'</div>'+
    '<div class="task-meta"><p><span>ผู้รับผิดชอบ</span><strong>'+esc(t.owner_id?fullName(t.owner_id):"ยังไม่มอบหมาย")+'</strong></p>'+
-   '<p><span>กำหนดส่ง</span><strong>'+esc(formatDate(t.due_on))+'</strong></p></div>'+
+   '<p><span>กำหนดส่ง</span><strong>'+esc(formatDate(t.due_on))+'</strong>'+dueBadge(t)+'</p></div>'+
    (primary?'<div class="task-primary">'+primary+'</div>':"")+
    '<div class="actions">'+button("ดูรายละเอียดและประวัติ","goTasks")+'</div></article>';
  return '<article class="card task-card" data-task-card="'+esc(t.id)+'">'+
    '<div class="task-card-head"><h3>'+esc(t.title)+'</h3>'+statusLabel(t.status)+'</div>'+
    '<div class="task-meta"><p><span>ผู้รับผิดชอบ</span><strong>'+esc(t.owner_id?fullName(t.owner_id):"ยังไม่มอบหมาย")+'</strong></p>'+
-   '<p><span>กำหนดส่ง</span><strong>'+esc(formatDate(t.due_on))+'</strong></p></div>'+
+   '<p><span>กำหนดส่ง</span><strong>'+esc(formatDate(t.due_on))+'</strong>'+dueBadge(t)+'</p></div>'+
    (primary?'<div class="task-primary">'+primary+'</div>':"")+
    '<details class="task-details" data-task-details="'+esc(t.id)+'" '+(state.taskDetailsOpen[t.id]?'open':"")+'>'+
      '<summary><span>รายละเอียดและหลักฐาน</span><span class="task-detail-count">'+countLabel+'</span>'+
@@ -896,16 +968,55 @@ function taskCard(t,full=true){
      '</div></details>'+
    '</article>';
 }
+function todayMeetingRow(m){
+ const external=m.meeting_mode==="externally_hosted";
+ const kind=external?"ไปร่วมประชุมภายนอก":(names[m.kind]||"การประชุม");
+ const where=external?(m.host_organization||m.location||""):(m.location||"");
+ return '<li class="today-row"><span class="today-when">'+esc(dayLabel(m.scheduled_on))+'</span>'+
+  '<span class="today-what"><strong>'+esc(displayMeetingTitle(m))+'</strong><small>'+esc(kind)+(where?' · '+esc(where):'')+'</small></span>'+
+  button("เปิด","openMeeting",{"meeting-id":m.id})+'</li>';
+}
+function todayTaskGroup(id,title,tasks,limit=6,tone=""){
+ if(!tasks.length)return "";
+ const shown=tasks.slice(0,limit);
+ return '<div class="today-group" id="'+esc(id)+'"><h3 class="today-group-title'+(tone?' '+tone:'')+'">'+esc(title)+' <span>'+tasks.length+'</span></h3>'+
+  '<div class="cards">'+shown.map(t=>taskCard(t,false)).join("")+'</div>'+
+  (tasks.length>shown.length?'<p class="mini">และอีก '+(tasks.length-shown.length)+' งาน ดูได้ที่หน้าภารกิจ</p>':"")+'</div>';
+}
+function todayMetric(value,label,target,tone=""){
+ return '<a class="metric today-metric'+(tone&&value?' '+tone:'')+'" href="#'+esc(target)+'"><strong>'+value+'</strong><small>'+esc(label)+'</small></a>';
+}
+function todaySummary(d){
+ const parts=[];
+ if(d.overdue.length)parts.push("งานเลยกำหนด "+d.overdue.length+" งาน");
+ if(d.dueToday.length)parts.push("งานครบกำหนดวันนี้ "+d.dueToday.length+" งาน");
+ if(d.meetingsToday.length)parts.push("ประชุมวันนี้ "+d.meetingsToday.length+" รายการ");
+ if(d.review.length)parts.push("งานรอคุณตรวจรับ "+d.review.length+" งาน");
+ return parts.length?"วันนี้มี"+parts.join(" "):"วันนี้ไม่มีงานเลยกำหนดหรือประชุมที่ต้องเข้า";
+}
+/* TODAY-01: the first tab answers "what needs me today?" instead of listing the newest records. */
 function renderOverview(){
- const mine=state.tasks.filter(isOwner),review=state.tasks.filter(t=>t.status==="submitted"&&canReview(t.id));
- return '<div class="row-grid">'+
-  '<div class="metric"><strong>'+state.meetings.length+'</strong><small>การประชุมที่เข้าถึงได้</small></div>'+
-  '<div class="metric"><strong>'+mine.length+'</strong><small>งานที่รับผิดชอบ</small></div>'+
-  '<div class="metric"><strong>'+review.length+'</strong><small>งานที่รอตรวจรับ</small></div></div>'+
-  section("งานที่ต้องติดตาม",mine.length?'<div class="cards">'+mine.slice(0,4).map(t=>taskCard(t,false)).join("")+'</div>':empty("ยังไม่มีงานที่มอบหมายให้บัญชีนี้"),
-    button("ดูภารกิจทั้งหมด","goTasks"))+
-  section("การประชุมล่าสุด",state.meetings.length?'<div class="cards">'+state.meetings.slice(0,4).map(meetingCard).join("")+'</div>':empty("ไม่มีการประชุมที่ได้รับสิทธิ์"),
-    button("ดูการประชุมทั้งหมด","goMeetings"))+
+ const d=todayData();
+ const weekCount=d.meetingsToday.length+d.meetingsWeek.length;
+ const meetingsInner=d.meetingsToday.length?'<ul class="today-list">'+d.meetingsToday.map(todayMeetingRow).join("")+'</ul>':
+  empty("วันนี้ไม่มีประชุม")+(!d.meetingsWeek.length&&d.nextMeeting?'<ul class="today-list today-next">'+todayMeetingRow(d.nextMeeting)+'</ul>':"");
+ const taskInner=(d.overdue.length||d.dueSoon.length)?
+   todayTaskGroup("today-overdue","เลยกำหนด",d.overdue,6,"danger")+
+   todayTaskGroup("today-due","ครบกำหนดภายใน 7 วัน",d.dueSoon,6):
+   empty(state.tasks.some(isOwner)?"ไม่มีงานที่เลยกำหนดหรือครบกำหนดใน 7 วันนี้":"ยังไม่มีงานที่มอบหมายให้บัญชีนี้");
+ return '<div class="today-hero"><p class="today-date">'+esc(todayHeading())+'</p><p class="today-summary">'+esc(todaySummary(d))+'</p></div>'+
+  '<div class="row-grid today-metrics">'+
+   todayMetric(d.overdue.length,"งานเลยกำหนด","today-tasks","danger")+
+   todayMetric(d.dueSoon.length,"ครบกำหนดใน 7 วัน","today-tasks","warn")+
+   todayMetric(d.review.length,"รอฉันตรวจรับ",d.review.length?"today-review":"today-tasks")+
+   todayMetric(weekCount,"ประชุม 7 วันนี้","today-meetings")+'</div>'+
+  '<div id="today-meetings">'+section("ประชุมวันนี้",meetingsInner,button("ดูการประชุมทั้งหมด","goMeetings"))+'</div>'+
+  (d.meetingsWeek.length?section("ประชุม 7 วันข้างหน้า",'<ul class="today-list">'+d.meetingsWeek.map(todayMeetingRow).join("")+'</ul>'):"")+
+  '<div id="today-tasks">'+section("งานที่ต้องติดตาม",taskInner+
+    (d.otherOpen.length?'<p class="mini today-more">งานอื่นที่ยังไม่ปิดอีก '+d.otherOpen.length+' งาน (ยังไม่ถึงกำหนดหรือไม่มีกำหนดส่ง)</p>':""),
+    button("ดูภารกิจทั้งหมด","goTasks"))+'</div>'+
+  (d.review.length?'<div id="today-review">'+section("รอให้ฉันตรวจรับ",'<div class="cards">'+d.review.slice(0,6).map(t=>taskCard(t,false)).join("")+'</div>')+'</div>':"")+
+  (d.followUp.length?section("งานในการประชุมที่ฉันดูแลซึ่งเลยกำหนด",'<div class="cards">'+d.followUp.slice(0,6).map(t=>taskCard(t,false)).join("")+'</div>'):"")+
   '<div class="notice-box">ระบบยังไม่ส่งแจ้งเตือนให้ผู้รับผิดชอบโดยอัตโนมัติ กรุณาเข้ามาตรวจงานและติดตามงานที่ส่งตรวจในระบบ</div>'+
   '<div class="actions">'+button("แก้ไขชื่อที่แสดง","profile")+'</div>';
 }
@@ -1057,13 +1168,73 @@ function renderTasks(){
   (filtered.length?'<div class="cards task-cards">'+filtered.map(t=>taskCard(t,true)).join("")+'</div>':empty("ไม่พบงานในหมวดนี้"));
 }
 function render(){
- const pageTitle=state.page==="overview"?"ภาพรวม":state.page==="meetings"?(state.activeMeeting?"รายละเอียดการประชุม":"การประชุม"):"ภารกิจ";
+ const pageTitle=state.page==="overview"?"วันนี้":state.page==="meetings"?(state.activeMeeting?"รายละเอียดการประชุม":"การประชุม"):"ภารกิจ";
  const title=$("workspaceTitle");
  if(title&&title.textContent!==pageTitle)title.textContent=pageTitle;
  document.querySelectorAll("[data-page]").forEach(n=>{n.classList.toggle("current",n.dataset.page===state.page);if(n.dataset.page===state.page)n.setAttribute("aria-current","page");else n.removeAttribute("aria-current");});
  $("portalBody").setAttribute("aria-busy",String(state.loading));
  $("portalBody").innerHTML=state.loading?loadingMarkup():state.loadError?loadErrorMarkup():
   state.page==="overview"?renderOverview():state.page==="meetings"?renderMeetings():renderTasks();
+ document.title=pageTitle+" · Meeting Hub";
+ updateAppChrome();
+}
+/* APP-01: small touches that make the installed web app (Dock / Home Screen) behave like an app. */
+const AUTO_REFRESH_MIN_MS=2*60*1000; // refresh at most every 2 minutes when the window comes back; never polls in the background
+let autoRefreshRunning=false,syncLabelError=false;
+function setSyncLabel(text,error=false){
+ const label=$("syncLabel");
+ if(!label)return;
+ syncLabelError=error;
+ label.textContent=text;
+ label.classList?.toggle("error",error);
+}
+function syncTimeText(){
+ if(!state.loadedAt)return "";
+ return "อัปเดตล่าสุด "+new Intl.DateTimeFormat("th-TH",{hour:"2-digit",minute:"2-digit"}).format(new Date(state.loadedAt))+" น.";
+}
+function updateAppBadge(count){
+ try{
+  if(typeof navigator==="undefined"||!("setAppBadge" in navigator))return;
+  if(count>0)navigator.setAppBadge(count).catch(()=>{});
+  else navigator.clearAppBadge?.().catch(()=>{});
+ }catch{}
+}
+function updateAppChrome(){
+ if(!state.member){updateAppBadge(0);return;}
+ if(!state.loading&&!state.loadError)updateAppBadge(todayData().badge);
+ if(!autoRefreshRunning&&state.loadedAt&&!syncLabelError)setSyncLabel(syncTimeText());
+}
+function anyDialogOpen(){return !!document.querySelector("dialog[open]");}
+function isTyping(target=document.activeElement){
+ return !!target?.matches?.("input,select,textarea,[contenteditable='true']");
+}
+async function refreshNow(){
+ if(!state.member||state.loading||autoRefreshRunning)return;
+ autoRefreshRunning=true;syncLabelError=false;
+ try{await reload({silent:true});}finally{autoRefreshRunning=false;updateAppChrome();}
+}
+function refreshOnReturn(){
+ if(!state.member||document.visibilityState==="hidden")return;
+ const dayChanged=!!state.loadedDay&&state.loadedDay!==todayISO();
+ if(!dayChanged&&Date.now()-(state.loadedAt||0)<AUTO_REFRESH_MIN_MS)return;
+ // Don't redraw under an open form/dialog or while someone is typing; the next return will refresh.
+ if(anyDialogOpen()||formSubmitting||isTyping())return;
+ refreshNow();
+}
+function handleShortcut(event){
+ if(event.defaultPrevented||event.altKey||event.shiftKey||$("workspace").hidden)return;
+ const mod=event.metaKey||event.ctrlKey;
+ if(mod&&["1","2","3"].includes(event.key)){
+  if(anyDialogOpen())return;
+  event.preventDefault();
+  setPage(PAGES[Number(event.key)-1]);
+  document.querySelector('.tab[data-page="'+state.page+'"]')?.focus({preventScroll:true});
+  return;
+ }
+ if(!mod&&event.key==="Escape"&&state.page==="meetings"&&state.activeMeeting&&!anyDialogOpen()&&!$("accountMenu").open&&!isTyping()){
+  event.preventDefault();
+  backToMeetings();
+ }
 }
 async function runMutation(method,args,success="บันทึกเรียบร้อย"){
  try{
@@ -1331,7 +1502,7 @@ async function actionClick(ev){
   case "goMeetings":setPage("meetings");break;
   case "goTasks":setPage("tasks");break;
   case "openMeeting":closeAccountMenu();state.meetingListScroll=window.scrollY;state.page="meetings";state.activeMeeting=mid;render();window.scrollTo(0,0);break;
-  case "backMeetings":closeAccountMenu();state.activeMeeting=null;render();window.scrollTo(0,state.meetingListScroll||0);break;
+  case "backMeetings":backToMeetings();break;
   case "expandAgendas":
   case "collapseAgendas":{
     if(state.activeMeeting!==mid)return;
@@ -1474,6 +1645,13 @@ function main(){
   if(entry)downloadBlob(previewFile.blob,entry.original_name||"evidence");
  });
  $("workspace").addEventListener("click",actionClick);
+ state.page=pageFromHash(location.hash)||state.page;
+ window.addEventListener("hashchange",()=>{const page=pageFromHash(location.hash);if(page&&(page!==state.page||state.activeMeeting))setPage(page);});
+ document.addEventListener("keydown",handleShortcut);
+ window.addEventListener("focus",refreshOnReturn);
+ document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible")refreshOnReturn();});
+ window.addEventListener("online",refreshOnReturn);
+ $("refreshData").addEventListener("click",()=>refreshNow());
  window.BWDDoc02?.init?.();
  const taskHistoryDialog=$("taskHistoryDialog");
  $("taskHistoryClose").addEventListener("click",closeTaskHistory);
