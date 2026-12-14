@@ -52,7 +52,11 @@ test("UX-07 task card has layered evidence and history without duplicating meeti
  assert.match(card,/รอหลักฐาน/);
  assert.match(js,/r2_review_task/);
  assert.match(js,/r2_register_evidence/);
- assert.ok(renderOverview().indexOf("งานที่ต้องติดตาม")<renderOverview().indexOf("การประชุมล่าสุด"));
+ // TODAY-01 replaced "latest meetings" with today's meetings; overdue work is now called out explicitly.
+ state.nowOverride="2026-12-14T09:00:00";
+ assert.match(renderOverview(),/งานที่ต้องติดตาม/);
+ assert.match(renderOverview(),/เลยกำหนด 21 วัน/);
+ state.nowOverride=null;
 });
 test("UX-07 PDF quick modes are hidden on Drive and exposed for PDF.js",()=>{
  assert.match(html,/id="readerQuickModes"[^>]*hidden/);
